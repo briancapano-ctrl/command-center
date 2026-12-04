@@ -14,7 +14,11 @@
   const idOf = href => ((String(href || "").match(/\/conversation\/([0-9a-f-]{36})/i) || [])[1] || "").toLowerCase();
   const P = () => globalThis.CCWorkParse;
 
-  let lane = null, marked = false, touchAt = 0;
+  let lane = null, markedId = "", touchAt = 0;
+  // Copilot shows an old saved copy when a chat is opened by its address; opening it from Copilot's own
+  // chat list loads the latest replies. So the add-on goes to the list and clicks, like you would.
+  const LIST = "https://copilot.cloud.microsoft/chat/all?redirfrom=mcmToCcm#cc-lane";
+  const linkFor = id => [...document.querySelectorAll('a[href*="/conversation/"]')].find(a => idOf(a.href) === id);
   async function isLane() {
     if (lane !== null) return lane;
     if (sessionStorage.getItem("cc_lane") === "1") return (lane = true);
@@ -50,13 +54,15 @@
       const st = await get(["cc_copilot", "cc_copilot_scan", "cc_copilot_touch"]);
       const scan = st.cc_copilot_scan || { checked: {}, lastNav: 0 };
       for (const k of Object.keys(scan.checked)) if (now - scan.checked[k] > 86400000) delete scan.checked[k];
-      if (here && !marked) { marked = true; scan.checked[here] = now; }
+      if (here && markedId !== here) { markedId = here; scan.checked[here] = now; }
       const stored = st.cc_copilot || null, storedChat = stored ? (stored.chat || stored.href || "") : "";
       let best = stored ? P().digestDate(stored.title, new Date(now)) : 0;
       const b = here ? P().briefing(document, location.href) : null;
       if (b) {
-        const d = P().digestDate(b.title, new Date(now)), sameChat = idOf(storedChat) === here;
-        if (!stored || d >= best || sameChat) { await set({ cc_copilot: { ...b, chat, ts: now, schema: 2 } }); best = sameChat ? d : Math.max(best, d); }
+        // Only a digest dated the same day or newer replaces the one shown. A chat opened by its address can show an
+        // old saved copy, so even the same chat must not replace today's digest with an older one.
+        const d = P().digestDate(b.title, new Date(now));
+        if (!stored || d >= best) { await set({ cc_copilot: { ...b, chat, ts: now, schema: 2 } }); best = Math.max(best, d); }
         else await set({ cc_copilot: { ...stored, ts: now } });   // reader is alive; keep the newer digest
       } else if (stored) await set({ cc_copilot: { ...stored, ts: now } });
       const p = P().plan({
@@ -65,8 +71,8 @@
       });
       if (p) scan.lastNav = now;
       await set({ cc_copilot_scan: scan });
-      if (p && p.reload) location.reload();
-      else if (p && p.go) location.href = p.go;
+      if (p && p.reload) location.href = LIST;
+      else if (p && p.go) { const a = here ? null : linkFor(idOf(p.go)); if (a) a.click(); else location.href = LIST; }
     } catch (e) { /* retry next tick */ } finally { busy = false; }
   }
   setTimeout(tick, 7000);

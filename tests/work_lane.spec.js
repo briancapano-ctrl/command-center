@@ -189,10 +189,12 @@ test("Moves the Copilot tab only when hidden, idle, rate-limited and behind on d
       p({ best: 2 }),                          // already has today's digest: stay
       p({ checked: { a: now - 10 * 60000 } }), // A checked recently: try B, which is here, so reload it
       p({ checked: { a: now - 10 * 60000, b: now - 10 * 60000 } }), // all checked within the hour: stay
-      p({ checked: { a: now - 2 * H } })       // A checked two hours ago: check it again
+      p({ checked: { a: now - 2 * H } }),      // A checked two hours ago: check it again
+      p({ here: "", lastNav: now - 60000 }),   // on the chat list: open the chat right away
+      p({ here: "", lastNav: now - 10000 })    // but not twice within 30 seconds
     ];
   });
-  expect(r).toEqual(['{"go":"A"}', "null", "null", "null", "null", '{"reload":true}', "null", '{"go":"A"}']);
+  expect(r).toEqual(['{"go":"A"}', "null", "null", "null", "null", '{"reload":true}', "null", '{"go":"A"}', '{"go":"A"}', "null"]);
 });
 
 test("Background tells only its own Copilot tab that it is the work tab", async () => {
@@ -204,6 +206,7 @@ test("Background tells only its own Copilot tab that it is the work tab", async 
 });
 
 test("Copilot reader finds the newer digest in another chat and keeps the newest", async ({ page }) => {
+  test.setTimeout(120000);
   const OLD = "113a4302-e231-461c-8cd6-cb26fd3224c4", NEW = "8338dbfb-f0e4-47b6-8999-888f7aef2a6f";
   const side = `<nav><a href="/chat/conversation/${NEW}">Morning Sales Command Center</a><a href="/chat/conversation/9e617d1f-5910-4556-87be-7b97bad24e53">Midas Q4 Updates</a><a href="/chat/conversation/${OLD}">2026-11-23 Allbridge Sales Briefing</a></nav>`;
   const digest = (day, acct) => `<div data-testid="markdown-reply"><h1>ALLBRIDGE DAILY DIGEST — December ${day}, 2026 — 6:56 AM ET</h1><h2>2. TOP 3 MOVES</h2><ol><li>P1 | ${acct}: call the GM</li></ol></div>`;
@@ -221,7 +224,8 @@ test("Copilot reader finds the newer digest in another chat and keeps the newest
   const reader = require("fs").readFileSync(require("path").join(__dirname, "../extension/work_copilot.js"), "utf8");
   await page.addInitScript(reader);
   await page.goto(`https://copilot.cloud.microsoft/chat/conversation/${OLD}`);
-  await page.waitForURL(new RegExp(NEW), { timeout: 15000 });   // moved to the newer chat on its own
+  await page.waitForURL(/\/chat\/all/, { timeout: 20000 });     // goes to Copilot's chat list (fresh copies load from there)
+  await page.waitForURL(new RegExp(NEW), { timeout: 60000 });   // and opens the newer chat from it
   await expect.poll(() => store.cc_copilot.title, { timeout: 15000 }).toContain("December 3");
   expect(store.cc_copilot.items[0].title).toBe("Newer Hotel");
   expect(store.cc_copilot.chat).toContain(NEW);
@@ -241,4 +245,32 @@ test("Copilot reader never replaces a newer digest with an older one", async ({ 
   expect(store.cc_copilot.title).toContain("December 3");
   expect(store.cc_copilot.items[0].title).toBe("Newer Hotel");
   expect(page.url()).toContain(OLD);   // visible tab: never moved
+});
+
+test("Briefing reads a manual run: Morning Sales Command Center complete, Your top three moves", async ({ page }) => {
+  await page.setContent(`<div data-testid="markdown-reply"><h2>Morning Sales Command Center complete</h2>
+    <p>I created the BRIEFING-DATA | 2026-12-04 02:00 Outlook draft with the full briefing and actions JSON. It was not sent.</p>
+    <h3>Your top three moves</h3><ol><li>Ofland: Take ownership of the revised scope.</li><li>The Bower: Finalize the early-termination calculation.</li><li>Midas Hospitality: Finish the December 8 decision package.</li></ol>
+    <h3>Also surfaced</h3><ul><li>Equinox: waiting for the revised proposal.</li></ul></div>`);
+  await page.addScriptTag({ path: require("path").join(__dirname, "../extension/work_parse.js") });
+  const b = await page.evaluate(() => CCWorkParse.briefing(document, "https://copilot.cloud.microsoft/chat/conversation/8338dbfb-f0e4-47b6-8999-888f7aef2a6f"));
+  expect(b.title).toBe("Morning Sales Command Center complete — 2026-12-04");
+  expect(b.items.map(x => x.title)).toEqual(["Ofland", "The Bower", "Midas Hospitality"]);
+  expect(b.items.every(x => x.level === "watch")).toBe(true);
+  expect(await page.evaluate(t => new Date(CCWorkParse.digestDate(t)).toDateString(), b.title)).toBe("Fri Dec 04 2026");
+});
+
+test("Copilot reader keeps today's digest when the same chat shows an old saved copy", async ({ page }) => {
+  const OLD = "113a4302-e231-461c-8cd6-cb26fd3224c4";
+  await page.route("https://copilot.cloud.microsoft/**", route => route.fulfill({ contentType: "text/html",
+    body: `<div data-testid="markdown-reply"><h1>ALLBRIDGE DAILY DIGEST — December 1, 2026 — 6:58 AM ET</h1><h2>2. TOP 3 MOVES</h2><ol><li>P1 | Older Hotel: call</li></ol></div>` }));
+  const store = { cc_copilot: { title: "ALLBRIDGE DAILY DIGEST — December 4, 2026 — 6:43 AM ET", items: [{ title: "Today Hotel" }], chat: `https://copilot.cloud.microsoft/chat/conversation/${OLD}`, ts: 1 } };
+  await page.exposeFunction("ccGet", keys => Object.fromEntries(keys.map(k => [k, store[k]])));
+  await page.exposeFunction("ccSet", obj => { Object.assign(store, obj); });
+  await page.addInitScript(() => { window.chrome = { runtime: { id: "x", sendMessage: async () => ({ lane: true }) }, storage: { local: { get: k => window.ccGet(k), set: o => window.ccSet(o) } } }; });
+  await page.addInitScript(require("fs").readFileSync(require("path").join(__dirname, "../extension/work_copilot.js"), "utf8"));
+  await page.goto(`https://copilot.cloud.microsoft/chat/conversation/${OLD}`);
+  await expect.poll(() => store.cc_copilot.ts, { timeout: 15000 }).toBeGreaterThan(1);
+  expect(store.cc_copilot.title).toContain("December 4");
+  expect(store.cc_copilot.items[0].title).toBe("Today Hotel");
 });

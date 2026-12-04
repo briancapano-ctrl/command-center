@@ -44,7 +44,7 @@
     const outputs = [...root.querySelectorAll('[data-testid="chatOutput"],[data-testid="markdown-reply"]')];
     let last = null, start = null;
     for (let i = outputs.length - 1; i >= 0 && !start; i--) {
-      const h = [...outputs[i].querySelectorAll("h1,h2,h3")].find(e => /briefing|digest/i.test(e.textContent));
+      const h = [...outputs[i].querySelectorAll("h1,h2,h3")].find(e => /briefing|digest|command center/i.test(e.textContent));
       if (h) { last = outputs[i]; start = h; }
     }
     if (!start) return null;
@@ -54,10 +54,10 @@
     const priorities = heads.slice(heads.indexOf(start) + 1).filter(h => /^[🔴🟠🟡]/u.test(clean(h.textContent)) || tier(h.textContent));
     // Daily digest format (Nov 23 onward): "2. TOP 3 MOVES" followed by a list of "P1 | Account: action" items,
     // or, on a degraded run, plain "Account: verified change" items.
-    const moves = heads.slice(heads.indexOf(start) + 1).find(h => /TOP\s*\d*\s*MOVES/i.test(h.textContent));
+    const moves = heads.slice(heads.indexOf(start) + 1).find(h => /TOP\s*(?:\d+|three)?\s*MOVES/i.test(h.textContent));
     if (!priorities.length && moves) {
       const lis = [];
-      for (let n = moves.nextElementSibling; n && !/^H[12]$/.test(n.tagName); n = n.nextElementSibling) {
+      for (let n = moves.nextElementSibling; n && !/^H[1-3]$/.test(n.tagName); n = n.nextElementSibling) {   // stop at the next section ("Also surfaced", "3. TODAY")
         if (n.tagName === "LI") lis.push(n); else lis.push(...n.querySelectorAll("li"));
       }
       const degraded = /degraded/i.test(clean(moves.nextElementSibling ? moves.nextElementSibling.textContent : ""));
@@ -65,14 +65,17 @@
         const raw = clean(li.textContent), t = (raw.match(/^P([123])\s*\|/i) || [])[1] || "";
         const body = raw.replace(/^P[123]\s*\|\s*/i, ""), cut = body.indexOf(": ");
         return {
-          level: t === "1" ? "urgent" : t === "2" || (!t && degraded) ? "watch" : "low",
+          level: t === "1" ? "urgent" : t === "2" || !t ? "watch" : "low",
           title: clip(cut > 0 && cut < 90 ? body.slice(0, cut) : body, 220),
           summary: clip(cut > 0 && cut < 90 ? body.slice(cut + 2) : "", 460),
           action: ""
         };
       });
+      // A manual run's heading has no date ("Morning Sales Command Center complete"); take it from "BRIEFING-DATA | 2026-12-04 02:00".
+      let title = clip(start.textContent, 180);
+      if (!digestDate(title)) { const m = clean(last.textContent).match(/BRIEFING-DATA\s*\|\s*(20\d\d-\d\d-\d\d)/); if (m) title = clip(title + " — " + m[1], 180); }
       return {
-        title: clip(start.textContent, 180), items, degraded,
+        title, items, degraded,
         red: items.filter(x => x.level === "urgent").length,
         orange: items.filter(x => x.level === "watch").length,
         yellow: items.filter(x => x.level === "low").length,
@@ -127,7 +130,7 @@
   function plan(o) {
     if (o.hidden !== true) return null;
     if (o.now - (o.touchedAt || 0) < 20 * 60000) return null;
-    if (o.now - (o.lastNav || 0) < 5 * 60000) return null;
+    if (o.now - (o.lastNav || 0) < (o.here ? 5 * 60000 : 30000)) return null;   // on the chat list, open the chat right away
     if ((o.best || 0) >= o.expected) return null;
     const fresh = id => o.checked && o.checked[id] && o.now - o.checked[id] < 60 * 60000;
     const next = (o.candidates || []).find(c => !fresh(c.id));

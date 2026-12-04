@@ -44,7 +44,7 @@
     const outputs = [...root.querySelectorAll('[data-testid="chatOutput"],[data-testid="markdown-reply"]')];
     let last = null, start = null;
     for (let i = outputs.length - 1; i >= 0 && !start; i--) {
-      const h = [...outputs[i].querySelectorAll("h1,h2,h3")].find(e => /briefing|digest/i.test(e.textContent));
+      const h = [...outputs[i].querySelectorAll("h1,h2,h3")].find(e => /briefing|digest|command center/i.test(e.textContent));
       if (h) { last = outputs[i]; start = h; }
     }
     if (!start) return null;
@@ -54,10 +54,10 @@
     const priorities = heads.slice(heads.indexOf(start) + 1).filter(h => /^[🔴🟠🟡]/u.test(clean(h.textContent)) || tier(h.textContent));
     // Daily digest format (Nov 23 onward): "2. TOP 3 MOVES" followed by a list of "P1 | Account: action" items,
     // or, on a degraded run, plain "Account: verified change" items.
-    const moves = heads.slice(heads.indexOf(start) + 1).find(h => /TOP\s*\d*\s*MOVES/i.test(h.textContent));
+    const moves = heads.slice(heads.indexOf(start) + 1).find(h => /TOP\s*(?:\d+|three)?\s*MOVES/i.test(h.textContent));
     if (!priorities.length && moves) {
       const lis = [];
-      for (let n = moves.nextElementSibling; n && !/^H[12]$/.test(n.tagName); n = n.nextElementSibling) {
+      for (let n = moves.nextElementSibling; n && !/^H[1-3]$/.test(n.tagName); n = n.nextElementSibling) {   // stop at the next section ("Also surfaced", "3. TODAY")
         if (n.tagName === "LI") lis.push(n); else lis.push(...n.querySelectorAll("li"));
       }
       const degraded = /degraded/i.test(clean(moves.nextElementSibling ? moves.nextElementSibling.textContent : ""));
@@ -65,14 +65,17 @@
         const raw = clean(li.textContent), t = (raw.match(/^P([123])\s*\|/i) || [])[1] || "";
         const body = raw.replace(/^P[123]\s*\|\s*/i, ""), cut = body.indexOf(": ");
         return {
-          level: t === "1" ? "urgent" : t === "2" || (!t && degraded) ? "watch" : "low",
+          level: t === "1" ? "urgent" : t === "2" || !t ? "watch" : "low",
           title: clip(cut > 0 && cut < 90 ? body.slice(0, cut) : body, 220),
           summary: clip(cut > 0 && cut < 90 ? body.slice(cut + 2) : "", 460),
           action: ""
         };
       });
+      // A manual run's heading has no date ("Morning Sales Command Center complete"); take it from "BRIEFING-DATA | 2026-12-04 02:00".
+      let title = clip(start.textContent, 180);
+      if (!digestDate(title)) { const m = clean(last.textContent).match(/BRIEFING-DATA\s*\|\s*(20\d\d-\d\d-\d\d)/); if (m) title = clip(title + " — " + m[1], 180); }
       return {
-        title: clip(start.textContent, 180), items, degraded,
+        title, items, degraded,
         red: items.filter(x => x.level === "urgent").length,
         orange: items.filter(x => x.level === "watch").length,
         yellow: items.filter(x => x.level === "low").length,
@@ -127,7 +130,7 @@
   function plan(o) {
     if (o.hidden !== true) return null;
     if (o.now - (o.touchedAt || 0) < 20 * 60000) return null;
-    if (o.now - (o.lastNav || 0) < 5 * 60000) return null;
+    if (o.now - (o.lastNav || 0) < (o.here ? 5 * 60000 : 30000)) return null;   // on the chat list, open the chat right away
     if ((o.best || 0) >= o.expected) return null;
     const fresh = id => o.checked && o.checked[id] && o.now - o.checked[id] < 60 * 60000;
     const next = (o.candidates || []).find(c => !fresh(c.id));
@@ -153,7 +156,11 @@
   const idOf = href => ((String(href || "").match(/\/conversation\/([0-9a-f-]{36})/i) || [])[1] || "").toLowerCase();
   const P = () => globalThis.CCWorkParse;
 
-  let lane = null, marked = false, touchAt = 0;
+  let lane = null, markedId = "", touchAt = 0;
+  // Copilot shows an old saved copy when a chat is opened by its address; opening it from Copilot's own
+  // chat list loads the latest replies. So the add-on goes to the list and clicks, like you would.
+  const LIST = "https://copilot.cloud.microsoft/chat/all?redirfrom=mcmToCcm#cc-lane";
+  const linkFor = id => [...document.querySelectorAll('a[href*="/conversation/"]')].find(a => idOf(a.href) === id);
   async function isLane() {
     if (lane !== null) return lane;
     if (sessionStorage.getItem("cc_lane") === "1") return (lane = true);
@@ -189,13 +196,15 @@
       const st = await get(["cc_copilot", "cc_copilot_scan", "cc_copilot_touch"]);
       const scan = st.cc_copilot_scan || { checked: {}, lastNav: 0 };
       for (const k of Object.keys(scan.checked)) if (now - scan.checked[k] > 86400000) delete scan.checked[k];
-      if (here && !marked) { marked = true; scan.checked[here] = now; }
+      if (here && markedId !== here) { markedId = here; scan.checked[here] = now; }
       const stored = st.cc_copilot || null, storedChat = stored ? (stored.chat || stored.href || "") : "";
       let best = stored ? P().digestDate(stored.title, new Date(now)) : 0;
       const b = here ? P().briefing(document, location.href) : null;
       if (b) {
-        const d = P().digestDate(b.title, new Date(now)), sameChat = idOf(storedChat) === here;
-        if (!stored || d >= best || sameChat) { await set({ cc_copilot: { ...b, chat, ts: now, schema: 2 } }); best = sameChat ? d : Math.max(best, d); }
+        // Only a digest dated the same day or newer replaces the one shown. A chat opened by its address can show an
+        // old saved copy, so even the same chat must not replace today's digest with an older one.
+        const d = P().digestDate(b.title, new Date(now));
+        if (!stored || d >= best) { await set({ cc_copilot: { ...b, chat, ts: now, schema: 2 } }); best = Math.max(best, d); }
         else await set({ cc_copilot: { ...stored, ts: now } });   // reader is alive; keep the newer digest
       } else if (stored) await set({ cc_copilot: { ...stored, ts: now } });
       const p = P().plan({
@@ -204,8 +213,8 @@
       });
       if (p) scan.lastNav = now;
       await set({ cc_copilot_scan: scan });
-      if (p && p.reload) location.reload();
-      else if (p && p.go) location.href = p.go;
+      if (p && p.reload) location.href = LIST;
+      else if (p && p.go) { const a = here ? null : linkFor(idOf(p.go)); if (a) a.click(); else location.href = LIST; }
     } catch (e) { /* retry next tick */ } finally { busy = false; }
   }
   setTimeout(tick, 7000);

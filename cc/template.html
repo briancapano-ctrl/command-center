@@ -2157,7 +2157,9 @@ function workHealth(){
 }
 /* The digest's own date (from its heading), and the date of the most recent weekday digest that should exist by now (runs ~7 AM). */
 function workBriefDate(b){
-  const t=String(b?.title||""), m=t.match(/(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2})(?:,\s*(\d{4}))?/i);
+  const t=String(b?.title||""), iso=t.match(/\b(20\d\d)-(\d\d)-(\d\d)\b/);
+  if(iso) return new Date(+iso[1],+iso[2]-1,+iso[3]);
+  const m=t.match(/(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2})(?:,\s*(\d{4}))?/i);
   if(!m) return null;
   const now=new Date(); let d=new Date(`${m[1]} ${m[2]}, ${m[3]||now.getFullYear()} 00:00`);
   if(!m[3]&&d>now) d.setFullYear(d.getFullYear()-1);
