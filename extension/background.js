@@ -33,8 +33,14 @@ async function syncMac() {
 }
 
 let registration = Promise.resolve();
-chrome.runtime.onMessage.addListener((msg, sender) => {
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || !sender.tab || !sender.tab.id) return;
+  // The Copilot reader asks whether its tab is the add-on's own work tab. Copilot moves between
+  // copilot.cloud.microsoft and m365.cloud.microsoft, which drops the per-site tab marker, so the tab ID decides.
+  if (msg.cc === "am-lane") {
+    laneTabs().then(t => sendResponse({ lane: t.copilot === sender.tab.id }), () => sendResponse({ lane: false }));
+    return true;
+  }
   const kind = msg.cc === "lane" && KEYS[msg.kind] ? msg.kind : msg.cc === "relay" ? "page" : null;
   if (!kind) return;
   // Serialize read/merge/write so tabs registering together cannot overwrite each other.

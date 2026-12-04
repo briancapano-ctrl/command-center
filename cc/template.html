@@ -2150,7 +2150,7 @@ function workHealth(){
   const chk=(o,lim,name,fix)=>{ const a=o?m(o.ts):null; if(a===null) out.push(`${name}: not connected. ${fix}`); else if(a>lim) out.push(`${name}: last update ${a} minutes ago. ${fix}`); };
   chk(WORK.cal,30,"Work calendar","It comes from the Mac mini. Check that the Mac is on and Apple Calendar is syncing your Allbridge account.");
   const bd=workBriefDate(WORK.copilot);
-  if(bd){ const exp=workExpectedBrief(); if(bd<exp) out.push(`Briefing shown is from ${bd.toLocaleDateString("en-US",{month:"short",day:"numeric"})}. A newer digest is in another Copilot chat; open it in the pinned Copilot tab.`); }
+  if(bd){ const exp=workExpectedBrief(); if(bd<exp) out.push(`Briefing shown is from ${bd.toLocaleDateString("en-US",{month:"short",day:"numeric"})}. No newer digest found yet. The add-on checks your recent Copilot briefing chats each hour while that tab is in the background.`); }
   chk(WORK.mail,25,"Work mail","Keep the Outlook mail tab open.");
   chk(WORK.copilot,75,"Briefing","Keep the Latest Daily Briefing tab open.");
   return out;

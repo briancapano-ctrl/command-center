@@ -101,7 +101,40 @@
       href: /^https:\/\/(?:m365|copilot)\.cloud\.microsoft\/chat\/conversation\//.test(href || "") ? href.split("#")[0] : ""
     };
   }
-  globalThis.CCWorkParse = { calendarLabel, calendar, briefing };
+  // The digest's own date from its heading, e.g. "ALLBRIDGE DAILY DIGEST — December 1, 2026" or "2026-11-23 ...". 0 if none.
+  const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+  function digestDate(title, now) {
+    const t = String(title || ""), n = now || new Date();
+    let m = t.match(/\b(20\d\d)-(\d\d)-(\d\d)\b/);
+    if (m) return new Date(+m[1], +m[2] - 1, +m[3]).getTime();
+    m = t.match(/\b(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept|Sep|Oct|Nov|Dec)\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(20\d\d))?/i);
+    if (!m) return 0;
+    const d = new Date(m[3] ? +m[3] : n.getFullYear(), MONTHS.indexOf(m[1].slice(0, 3).toLowerCase()), +m[2]);
+    if (!m[3] && d.getTime() > n.getTime() + 86400000) d.setFullYear(d.getFullYear() - 1);
+    return isNaN(d.getTime()) ? 0 : d.getTime();
+  }
+  // Date of the newest weekday digest that should exist by now. The scheduled prompt runs at 7:00 AM.
+  function expectedDigest(nowMs) {
+    const d = new Date(nowMs);
+    if (d.getHours() * 60 + d.getMinutes() < 7 * 60 + 15) d.setDate(d.getDate() - 1);
+    while (d.getDay() === 0 || d.getDay() === 6) d.setDate(d.getDate() - 1);
+    d.setHours(0, 0, 0, 0);
+    return d.getTime();
+  }
+  // Where the add-on's own Copilot tab should go next, or null to stay put.
+  // It moves only when the tab is out of sight, you have not used it for 20 minutes, at most once per 5 minutes,
+  // and only while the newest digest it has is older than the one expected today. Each chat is rechecked at most hourly.
+  function plan(o) {
+    if (o.hidden !== true) return null;
+    if (o.now - (o.touchedAt || 0) < 20 * 60000) return null;
+    if (o.now - (o.lastNav || 0) < 5 * 60000) return null;
+    if ((o.best || 0) >= o.expected) return null;
+    const fresh = id => o.checked && o.checked[id] && o.now - o.checked[id] < 60 * 60000;
+    const next = (o.candidates || []).find(c => !fresh(c.id));
+    if (!next) return null;
+    return next.id === o.here ? { reload: true } : { go: next.href };
+  }
+  globalThis.CCWorkParse = { calendarLabel, calendar, briefing, digestDate, expectedDigest, plan };
 })();
 
 // Source reader. Run `node extension/build.js` after changing this file.

@@ -1,5 +1,5 @@
 // Source reader. Run `node extension/build.js` after changing this file.
-// Extracts priority headings, brief context and action passages from the user's existing briefing.
+// Finds the newest daily digest across your recent Copilot briefing chats and extracts its priorities.
 // Browser-local only. Never sends a prompt or any Command Center data to Copilot.
 (() => {
   // After the add-on is reloaded or updated, copies already running in open tabs lose their connection.
@@ -7,42 +7,70 @@
   const alive = () => { try { return !!(chrome.runtime && chrome.runtime.id); } catch (e) { return false; } };
   const timers = [];
   const every = (fn, ms) => timers.push(setInterval(() => { if (!alive()) { timers.forEach(clearInterval); return; } fn(); }, ms));
-  const put = obj => { try { if (alive()) Promise.resolve(chrome.storage.local.set(obj)).catch(() => {}); } catch (e) { /* context lost during reload */ } };
-  const PATTERN = /briefing|digest/i;
-  const NOT_BRIEFING = /code|automation|prompt|template|setup|instruction|build/i;
-  const GUARD = "cc_copilot_nav";
+  const get = keys => { try { return Promise.resolve(chrome.storage.local.get(keys)).catch(() => ({})); } catch (e) { return Promise.resolve({}); } };
+  const set = obj => { try { return alive() ? Promise.resolve(chrome.storage.local.set(obj)).catch(() => {}) : Promise.resolve(); } catch (e) { return Promise.resolve(); } };
+  const CANDIDATE = /briefing|digest|command center/i;   // chat titles that can hold the morning digest
+  const NOT_BRIEFING = /code|automation|prompt|template|setup|instruction|build|request/i;   // "Briefing Request" chats are the on-demand agent, not the digest
+  const idOf = href => ((String(href || "").match(/\/conversation\/([0-9a-f-]{36})/i) || [])[1] || "").toLowerCase();
+  const P = () => globalThis.CCWorkParse;
 
-  function findLatest() {
-    const links = [...document.querySelectorAll('a[href*="/chat/conversation/"]')];
-    return links.find(a => { const t = a.textContent || ""; return PATTERN.test(t) && !NOT_BRIEFING.test(t); });
+  let lane = null, marked = false, touchAt = 0;
+  async function isLane() {
+    if (lane !== null) return lane;
+    if (sessionStorage.getItem("cc_lane") === "1") return (lane = true);
+    try { const r = await chrome.runtime.sendMessage({ cc: "am-lane" }); lane = !!(r && r.lane); } catch (e) { return false; }   // ask again next tick
+    if (lane) sessionStorage.setItem("cc_lane", "1");
+    return lane;
+  }
+  // Remember when you last used this tab, so the add-on never moves it while you are working in it.
+  const touch = () => { const n = Date.now(); if (lane && n - touchAt > 30000) { touchAt = n; set({ cc_copilot_touch: n }); } };
+  for (const ev of ["pointerdown", "keydown", "wheel"]) addEventListener(ev, touch, { passive: true, capture: true });
+
+  // Briefing-type chats in the sidebar, most recent first (top 4), plus the chat holding the digest shown now.
+  function candidates(currentChat) {
+    const seen = new Set(), out = [];
+    for (const a of document.querySelectorAll('a[href*="/conversation/"]')) {
+      const id = idOf(a.href), t = (a.textContent || a.getAttribute("aria-label") || "").trim();
+      if (!id || seen.has(id) || !CANDIDATE.test(t) || NOT_BRIEFING.test(t)) continue;
+      seen.add(id); out.push({ id, href: a.href.split("#")[0] });
+      if (out.length >= 4) break;
+    }
+    const cid = idOf(currentChat);
+    if (cid && !seen.has(cid)) out.push({ id: cid, href: currentChat });
+    return out;
   }
 
-  function read() {
-    if (!globalThis.CCWorkParse) return false;
-    const b = CCWorkParse.briefing(document, location.href);
-    if (!b) return false;
-    put({ cc_copilot: { ...b, ts: Date.now(), schema: 2 } });
-    return true;
-  }
-
-  function tick() {
+  let busy = false;
+  async function tick() {
+    if (busy || !P()) return;
+    busy = true;
     try {
-      const lane = sessionStorage.getItem("cc_lane") === "1";
-      const onConv = /\/chat\/conversation\//.test(location.pathname);
-      if (!onConv) {
-        if (!lane) return;
-        const a = findLatest();
-        const lastNav = Number(sessionStorage.getItem(GUARD) || 0);
-        if (a && Date.now() - lastNav > 5 * 60000) { sessionStorage.setItem(GUARD, String(Date.now())); location.href = a.href; }
-        return;
-      }
-      if (lane && NOT_BRIEFING.test(document.title)) { sessionStorage.removeItem(GUARD); location.href = "https://m365.cloud.microsoft/chat"; return; }
-      if (PATTERN.test(document.title) || lane) read();
-    } catch (e) { /* retry next tick */ }
+      if (!(await isLane())) return;
+      const now = Date.now(), here = idOf(location.href), chat = location.href.split("#")[0];
+      const st = await get(["cc_copilot", "cc_copilot_scan", "cc_copilot_touch"]);
+      const scan = st.cc_copilot_scan || { checked: {}, lastNav: 0 };
+      for (const k of Object.keys(scan.checked)) if (now - scan.checked[k] > 86400000) delete scan.checked[k];
+      if (here && !marked) { marked = true; scan.checked[here] = now; }
+      const stored = st.cc_copilot || null, storedChat = stored ? (stored.chat || stored.href || "") : "";
+      let best = stored ? P().digestDate(stored.title, new Date(now)) : 0;
+      const b = here ? P().briefing(document, location.href) : null;
+      if (b) {
+        const d = P().digestDate(b.title, new Date(now)), sameChat = idOf(storedChat) === here;
+        if (!stored || d >= best || sameChat) { await set({ cc_copilot: { ...b, chat, ts: now, schema: 2 } }); best = sameChat ? d : Math.max(best, d); }
+        else await set({ cc_copilot: { ...stored, ts: now } });   // reader is alive; keep the newer digest
+      } else if (stored) await set({ cc_copilot: { ...stored, ts: now } });
+      const p = P().plan({
+        here, candidates: candidates(storedChat), checked: scan.checked, best, expected: P().expectedDigest(now), now,
+        hidden: document.visibilityState === "hidden", touchedAt: st.cc_copilot_touch || 0, lastNav: scan.lastNav
+      });
+      if (p) scan.lastNav = now;
+      await set({ cc_copilot_scan: scan });
+      if (p && p.reload) location.reload();
+      else if (p && p.go) location.href = p.go;
+    } catch (e) { /* retry next tick */ } finally { busy = false; }
   }
   setTimeout(tick, 7000);
-  document.addEventListener("resume", () => { if (alive()) tick(); });   // tab woke up from sleep: count right away
+  document.addEventListener("resume", () => { if (alive()) tick(); });   // tab woke up from sleep
+  document.addEventListener("visibilitychange", () => { if (alive()) tick(); });
   every(tick, 30000);
-  // Re-open the chat list every 15 minutes so a new morning briefing is picked up.
-  every(() => { if (sessionStorage.getItem("cc_lane") === "1") { sessionStorage.removeItem(GUARD); location.href = "https://m365.cloud.microsoft/chat"; } }, 15 * 60000);
 })();

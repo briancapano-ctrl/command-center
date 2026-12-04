@@ -150,3 +150,95 @@ test("Briefing reads the daily digest TOP 3 MOVES format, normal and degraded", 
   const n = await page.evaluate(() => CCWorkParse.briefing(document, ""));
   expect(n.items.map(x => [x.level, x.title])).toEqual([["urgent", "Example Hotel"], ["watch", "Example Group"], ["low", "Example Resort"]]);
 });
+
+test("Reads digest dates and knows which digest should exist by now", async ({ page }) => {
+  await page.setContent("<p>x</p>");
+  await page.addScriptTag({ path: require("path").join(__dirname, "../extension/work_parse.js") });
+  const r = await page.evaluate(() => {
+    const now = new Date(2026, 11, 4, 2, 0);
+    const d = t => { const v = CCWorkParse.digestDate(t, now); return v ? new Date(v).toDateString() : 0; };
+    const e = ms => new Date(CCWorkParse.expectedDigest(ms)).toDateString();
+    return {
+      full: d("ALLBRIDGE DAILY DIGEST — December 3, 2026 — 6:56 AM ET"),
+      iso: d("2026-11-23 Allbridge Sales Briefing"),
+      short: d("Morning briefing, Dec 2"),
+      none: d("Morning Sales Command Center"),
+      marriott: d("Marriott 12 rooms digest"),
+      friEarly: e(new Date(2026, 11, 4, 6, 0).getTime()),   // before the 7 AM run: Thursday's
+      friLate: e(new Date(2026, 11, 4, 9, 0).getTime()),    // after it: Friday's
+      sat: e(new Date(2026, 11, 5, 12, 0).getTime()),       // weekend: Friday's
+      mon: e(new Date(2026, 11, 7, 6, 0).getTime())         // Monday before the run: Friday's
+    };
+  });
+  expect(r).toEqual({ full: "Thu Dec 03 2026", iso: "Mon Nov 23 2026", short: "Wed Dec 02 2026", none: 0, marriott: 0,
+    friEarly: "Thu Dec 03 2026", friLate: "Fri Dec 04 2026", sat: "Fri Dec 04 2026", mon: "Fri Dec 04 2026" });
+});
+
+test("Moves the Copilot tab only when hidden, idle, rate-limited and behind on digests", async ({ page }) => {
+  await page.setContent("<p>x</p>");
+  await page.addScriptTag({ path: require("path").join(__dirname, "../extension/work_parse.js") });
+  const r = await page.evaluate(() => {
+    const now = 1e13, H = 3600000, c = [{ id: "a", href: "A" }, { id: "b", href: "B" }];
+    const base = { here: "b", candidates: c, checked: {}, best: 1, expected: 2, now, hidden: true, touchedAt: 0, lastNav: 0 };
+    const p = o => JSON.stringify(CCWorkParse.plan({ ...base, ...o }));
+    return [
+      p({}),                                   // goes to the most recent briefing chat
+      p({ hidden: false }),                    // you can see it: stay
+      p({ touchedAt: now - 5 * 60000 }),       // you used it 5 minutes ago: stay
+      p({ lastNav: now - 60000 }),             // moved a minute ago: stay
+      p({ best: 2 }),                          // already has today's digest: stay
+      p({ checked: { a: now - 10 * 60000 } }), // A checked recently: try B, which is here, so reload it
+      p({ checked: { a: now - 10 * 60000, b: now - 10 * 60000 } }), // all checked within the hour: stay
+      p({ checked: { a: now - 2 * H } })       // A checked two hours ago: check it again
+    ];
+  });
+  expect(r).toEqual(['{"go":"A"}', "null", "null", "null", "null", '{"reload":true}', "null", '{"go":"A"}']);
+});
+
+test("Background tells only its own Copilot tab that it is the work tab", async () => {
+  const store = { cc_lane_tabs: { copilot: 42 } };
+  const { events } = loadBackground(store);
+  const ask = id => new Promise(res => { const keep = events.message({ cc: "am-lane" }, { tab: { id } }, res); expect(keep).toBe(true); });
+  expect(await ask(42)).toEqual({ lane: true });
+  expect(await ask(7)).toEqual({ lane: false });
+});
+
+test("Copilot reader finds the newer digest in another chat and keeps the newest", async ({ page }) => {
+  const OLD = "113a4302-e231-461c-8cd6-cb26fd3224c4", NEW = "8338dbfb-f0e4-47b6-8999-888f7aef2a6f";
+  const side = `<nav><a href="/chat/conversation/${NEW}">Morning Sales Command Center</a><a href="/chat/conversation/9e617d1f-5910-4556-87be-7b97bad24e53">Midas Q4 Updates</a><a href="/chat/conversation/${OLD}">2026-11-23 Allbridge Sales Briefing</a></nav>`;
+  const digest = (day, acct) => `<div data-testid="markdown-reply"><h1>ALLBRIDGE DAILY DIGEST — December ${day}, 2026 — 6:56 AM ET</h1><h2>2. TOP 3 MOVES</h2><ol><li>P1 | ${acct}: call the GM</li></ol></div>`;
+  await page.route("https://copilot.cloud.microsoft/**", route => {
+    const u = route.request().url();
+    route.fulfill({ contentType: "text/html", body: `<html><body>${side}${u.includes(NEW) ? digest(3, "Newer Hotel") : digest(1, "Older Hotel")}</body></html>` });
+  });
+  const store = { cc_copilot: { title: "ALLBRIDGE DAILY DIGEST — December 1, 2026 — 6:58 AM ET", items: [], chat: `https://copilot.cloud.microsoft/chat/conversation/${OLD}`, ts: 1 } };
+  await page.exposeFunction("ccGet", keys => Object.fromEntries(keys.map(k => [k, store[k]])));
+  await page.exposeFunction("ccSet", obj => { Object.assign(store, obj); });
+  await page.addInitScript(() => {
+    Object.defineProperty(document, "visibilityState", { get: () => "hidden" });   // a background tab
+    window.chrome = { runtime: { id: "x", sendMessage: async () => ({ lane: true }) }, storage: { local: { get: k => window.ccGet(k), set: o => window.ccSet(o) } } };
+  });
+  const reader = require("fs").readFileSync(require("path").join(__dirname, "../extension/work_copilot.js"), "utf8");
+  await page.addInitScript(reader);
+  await page.goto(`https://copilot.cloud.microsoft/chat/conversation/${OLD}`);
+  await page.waitForURL(new RegExp(NEW), { timeout: 15000 });   // moved to the newer chat on its own
+  await expect.poll(() => store.cc_copilot.title, { timeout: 15000 }).toContain("December 3");
+  expect(store.cc_copilot.items[0].title).toBe("Newer Hotel");
+  expect(store.cc_copilot.chat).toContain(NEW);
+});
+
+test("Copilot reader never replaces a newer digest with an older one", async ({ page }) => {
+  const OLD = "113a4302-e231-461c-8cd6-cb26fd3224c4", NEW = "8338dbfb-f0e4-47b6-8999-888f7aef2a6f";
+  await page.route("https://copilot.cloud.microsoft/**", route => route.fulfill({ contentType: "text/html",
+    body: `<div data-testid="markdown-reply"><h1>ALLBRIDGE DAILY DIGEST — December 1, 2026 — 6:58 AM ET</h1><h2>2. TOP 3 MOVES</h2><ol><li>P1 | Older Hotel: call</li></ol></div>` }));
+  const store = { cc_copilot: { title: "ALLBRIDGE DAILY DIGEST — December 3, 2026 — 6:56 AM ET", items: [{ title: "Newer Hotel" }], chat: `https://copilot.cloud.microsoft/chat/conversation/${NEW}`, ts: 1 } };
+  await page.exposeFunction("ccGet", keys => Object.fromEntries(keys.map(k => [k, store[k]])));
+  await page.exposeFunction("ccSet", obj => { Object.assign(store, obj); });
+  await page.addInitScript(() => { window.chrome = { runtime: { id: "x", sendMessage: async () => ({ lane: true }) }, storage: { local: { get: k => window.ccGet(k), set: o => window.ccSet(o) } } }; });
+  await page.addInitScript(require("fs").readFileSync(require("path").join(__dirname, "../extension/work_copilot.js"), "utf8"));
+  await page.goto(`https://copilot.cloud.microsoft/chat/conversation/${OLD}`);
+  await expect.poll(() => store.cc_copilot.ts, { timeout: 15000 }).toBeGreaterThan(1);   // the reader ran
+  expect(store.cc_copilot.title).toContain("December 3");
+  expect(store.cc_copilot.items[0].title).toBe("Newer Hotel");
+  expect(page.url()).toContain(OLD);   // visible tab: never moved
+});
