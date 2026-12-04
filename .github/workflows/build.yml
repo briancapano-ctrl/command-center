@@ -1,0 +1,66 @@
+name: build
+on:
+  schedule:
+    - cron: "*/15 * * * *"   # every 15 minutes (GitHub may delay a few minutes)
+  push:
+    paths: ["inbox/mac.enc"]
+  workflow_dispatch:
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+concurrency:
+  group: build
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install cryptography
+      - name: Build
+        env:
+          CC_PASSPHRASE: ${{ secrets.CC_PASSPHRASE }}
+          CC_CONFIG: ${{ secrets.CC_CONFIG }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          MS_CLIENT_ID: ${{ secrets.MS_CLIENT_ID }}
+          MS_REFRESH_TOKEN: ${{ secrets.MS_REFRESH_TOKEN }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+        run: python -m cc.build
+      # The site goes straight to GitHub Pages as an artifact. Only small state files are committed,
+      # so the repository no longer grows by a new data.enc.json and index.html on every run.
+      - name: Check for a new site
+        id: site
+        run: test -f .site_written && echo "new=1" >> "$GITHUB_OUTPUT" || echo "no new site this run"
+      - if: steps.site.outputs.new == '1'
+        uses: actions/configure-pages@v5
+      - if: steps.site.outputs.new == '1'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+      - if: steps.site.outputs.new == '1'
+        id: deploy
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+      - name: Commit token state
+        if: always()
+        run: |
+          git config user.name "command-center"
+          git config user.email "actions@users.noreply.github.com"
+          # If publishing failed, keep the old change marker so the next run publishes again.
+          if [ "${{ steps.deploy.outcome }}" = "failure" ]; then git checkout -- state/last.json 2>/dev/null || true; fi
+          git add state
+          # The rebuilt site was already published above; drop it so the pull below sees a clean tree.
+          git checkout -- docs && git clean -fdq docs
+          git diff --cached --quiet || (git commit -m "build [skip ci]" && (git pull --rebase -X theirs && git push || (git pull --rebase -X theirs && git push)))
+      - name: Report a failed publish
+        if: steps.deploy.outcome == 'failure'
+        run: echo "::error::GitHub Pages deploy failed; the next run will retry." && exit 1
