@@ -50,17 +50,24 @@ jobs:
         id: deploy
         continue-on-error: true
         uses: actions/deploy-pages@v4
+      # GitHub's Pages service occasionally fails to fetch the artifact; wait and try once more.
+      - if: steps.deploy.outcome == 'failure'
+        run: sleep 45
+      - if: steps.deploy.outcome == 'failure'
+        id: deploy2
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
       - name: Commit token state
         if: always()
         run: |
           git config user.name "command-center"
           git config user.email "actions@users.noreply.github.com"
           # If publishing failed, keep the old change marker so the next run publishes again.
-          if [ "${{ steps.deploy.outcome }}" = "failure" ]; then git checkout -- state/last.json 2>/dev/null || true; fi
+          if [ "${{ steps.deploy.outcome }}" = "failure" ] && [ "${{ steps.deploy2.outcome }}" != "success" ]; then git checkout -- state/last.json 2>/dev/null || true; fi
           git add state
           # The rebuilt site was already published above; drop it so the pull below sees a clean tree.
           git checkout -- docs && git clean -fdq docs
           git diff --cached --quiet || (git commit -m "build [skip ci]" && (git pull --rebase -X theirs && git push || (git pull --rebase -X theirs && git push)))
       - name: Report a failed publish
-        if: steps.deploy.outcome == 'failure'
+        if: steps.deploy.outcome == 'failure' && steps.deploy2.outcome != 'success'
         run: echo "::error::GitHub Pages deploy failed; the next run will retry." && exit 1
