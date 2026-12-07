@@ -73,7 +73,7 @@
       });
       // A manual run's heading has no date ("Morning Sales Command Center complete"); take it from "BRIEFING-DATA | 2026-12-04 02:00".
       let title = clip(start.textContent, 180);
-      if (!digestDate(title)) { const m = clean(last.textContent).match(/BRIEFING-DATA\s*\|\s*(20\d\d-\d\d-\d\d)/); if (m) title = clip(title + " — " + m[1], 180); }
+      if (!digestDate(title)) { const m = clean(last.textContent).match(/BRIEFING-DATA\s*\|\s*(20\d\d-\d\d-\d\d(?:\s+\d{1,2}:\d\d)?)/); if (m) title = clip(title + " — " + m[1], 180); }
       return {
         title, items, degraded,
         red: items.filter(x => x.level === "urgent").length,
@@ -108,13 +108,21 @@
   const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
   function digestDate(title, now) {
     const t = String(title || ""), n = now || new Date();
+    let d = null, rest = "";
     let m = t.match(/\b(20\d\d)-(\d\d)-(\d\d)\b/);
-    if (m) return new Date(+m[1], +m[2] - 1, +m[3]).getTime();
-    m = t.match(/\b(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept|Sep|Oct|Nov|Dec)\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(20\d\d))?/i);
-    if (!m) return 0;
-    const d = new Date(m[3] ? +m[3] : n.getFullYear(), MONTHS.indexOf(m[1].slice(0, 3).toLowerCase()), +m[2]);
-    if (!m[3] && d.getTime() > n.getTime() + 86400000) d.setFullYear(d.getFullYear() - 1);
-    return isNaN(d.getTime()) ? 0 : d.getTime();
+    if (m) { d = new Date(+m[1], +m[2] - 1, +m[3]); rest = t.slice(m.index + m[0].length); }
+    else {
+      m = t.match(/\b(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept|Sep|Oct|Nov|Dec)\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(20\d\d))?/i);
+      if (!m) return 0;
+      d = new Date(m[3] ? +m[3] : n.getFullYear(), MONTHS.indexOf(m[1].slice(0, 3).toLowerCase()), +m[2]);
+      if (!m[3] && d.getTime() > n.getTime() + 86400000) d.setFullYear(d.getFullYear() - 1);
+      rest = t.slice(m.index + m[0].length);
+    }
+    if (isNaN(d.getTime())) return 0;
+    // The run time after the date ("6:43 AM ET", "02:00") breaks ties between two runs on the same day.
+    const tm = rest.match(/\b(\d{1,2}):(\d\d)\s*(AM|PM)?/i);
+    if (tm) { let h = +tm[1] % (tm[3] ? 12 : 24); if (tm[3] && /pm/i.test(tm[3])) h += 12; d.setHours(h, +tm[2], 0, 0); }
+    return d.getTime();
   }
   // Date of the newest weekday digest that should exist by now. The scheduled prompt runs at 7:00 AM.
   function expectedDigest(nowMs) {

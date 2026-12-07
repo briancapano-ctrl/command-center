@@ -254,7 +254,7 @@ test("Briefing reads a manual run: Morning Sales Command Center complete, Your t
     <h3>Also surfaced</h3><ul><li>Equinox: waiting for the revised proposal.</li></ul></div>`);
   await page.addScriptTag({ path: require("path").join(__dirname, "../extension/work_parse.js") });
   const b = await page.evaluate(() => CCWorkParse.briefing(document, "https://copilot.cloud.microsoft/chat/conversation/8338dbfb-f0e4-47b6-8999-888f7aef2a6f"));
-  expect(b.title).toBe("Morning Sales Command Center complete — 2026-12-04");
+  expect(b.title).toBe("Morning Sales Command Center complete — 2026-12-04 02:00");
   expect(b.items.map(x => x.title)).toEqual(["Ofland", "The Bower", "Midas Hospitality"]);
   expect(b.items.every(x => x.level === "watch")).toBe(true);
   expect(await page.evaluate(t => new Date(CCWorkParse.digestDate(t)).toDateString(), b.title)).toBe("Fri Dec 04 2026");
@@ -273,4 +273,20 @@ test("Copilot reader keeps today's digest when the same chat shows an old saved 
   await expect.poll(() => store.cc_copilot.ts, { timeout: 15000 }).toBeGreaterThan(1);
   expect(store.cc_copilot.title).toContain("December 4");
   expect(store.cc_copilot.items[0].title).toBe("Today Hotel");
+});
+
+test("A later run on the same day wins: the 6:43 AM digest beats the 2:00 AM manual run", async ({ page }) => {
+  await page.setContent("<p>x</p>");
+  await page.addScriptTag({ path: require("path").join(__dirname, "../extension/work_parse.js") });
+  const r = await page.evaluate(() => {
+    const D = t => CCWorkParse.digestDate(t, new Date(2026, 11, 6, 20, 0));
+    const manual = D("Morning Sales Command Center complete — 2026-12-04 02:00");
+    const sched = D("ALLBRIDGE DAILY DIGEST — December 4, 2026 — 6:43 AM ET");
+    const pm = D("ALLBRIDGE DAILY DIGEST — December 4, 2026 — 1:05 PM ET");
+    const older = D("ALLBRIDGE DAILY DIGEST — December 3, 2026 — 6:56 AM ET");
+    return { schedWins: sched > manual, pmLater: pm > sched, olderLoses: older < manual,
+      sched: new Date(sched).toString().slice(0, 21), pm: new Date(pm).toString().slice(16, 21), manual: new Date(manual).toString().slice(16, 21),
+      expectedSunday: new Date(CCWorkParse.expectedDigest(new Date(2026, 11, 6, 20, 0).getTime())).toDateString() };
+  });
+  expect(r).toEqual({ schedWins: true, pmLater: true, olderLoses: true, sched: "Fri Dec 04 2026 06:43", pm: "13:05", manual: "02:00", expectedSunday: "Fri Dec 04 2026" });
 });
